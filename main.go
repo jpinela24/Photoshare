@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -975,7 +976,7 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // appVersion is the running build's version — must match client APP_VERSION.
-const appVersion = "2.33.0"
+const appVersion = "2.34.0"
 
 // updateRepo is the GitHub "owner/repo" releases are published under, used by
 // the in-app "Check for updates" feature.
@@ -1900,6 +1901,7 @@ func inboxUploadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	uploaded := 0
 	var skipped []string
+	var saved []string
 	for _, fh := range r.MultipartForm.File["files"] {
 		// Preserve the original filename case; isImage/isVideo lowercase the
 		// extension themselves, so no need to flatten the whole name.
@@ -1919,13 +1921,27 @@ func inboxUploadHandler(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		uploaded++
+		saved = append(saved, dest)
 		log.Printf("[INBOX] %s", filepath.Base(dest))
 	}
-	if uploaded > 0 {
-		notify("PhotoShare", fmt.Sprintf("%d file%s uploaded to the inbox", uploaded, plural(uploaded)))
+	// File them before answering, so the response can say where they went.
+	folders, dups := fileUploadsNow(saved)
+	if added := uploaded - dups; added > 0 {
+		where := "the inbox"
+		if list := uploadFolderSummary(folders); len(list) == 1 {
+			where = list[0]["path"].(string)
+		} else if len(list) > 1 {
+			where = fmt.Sprintf("%s and %d other folder%s", list[0]["path"], len(list)-1, plural(len(list)-1))
+		}
+		notify("PhotoShare", fmt.Sprintf("%d file%s uploaded to %s", added, plural(added), where))
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"uploaded": uploaded, "skipped": skipped})
+	json.NewEncoder(w).Encode(map[string]any{
+		"uploaded":   uploaded,
+		"skipped":    skipped,
+		"duplicates": dups,
+		"folders":    uploadFolderSummary(folders),
+	})
 }
 
 // ── Web Share Target (Android) ───────────────────────────────────────────────
@@ -1987,6 +2003,7 @@ func shareTargetHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uploaded, skipped := 0, 0
+	var saved []string
 	for _, fh := range r.MultipartForm.File["files"] {
 		name := filepath.Base(fh.Filename)
 		// Same gate as the inbox upload: extension *and* magic bytes, so the
@@ -1999,16 +2016,21 @@ func shareTargetHandler(w http.ResponseWriter, r *http.Request) {
 			skipped++
 			continue
 		}
-		if _, err := saveUploadedFile(fh, destDir); err != nil {
+		dest, err := saveUploadedFile(fh, destDir)
+		if err != nil {
 			skipped++
 			log.Printf("[SHARE] failed %s: %v", fh.Filename, err)
 			continue
 		}
 		uploaded++
+		saved = append(saved, dest)
 	}
-	if uploaded > 0 {
-		notify("PhotoShare", fmt.Sprintf("%d file%s shared to the inbox", uploaded, plural(uploaded)))
-		log.Printf("[SHARE] %d file(s) to the inbox, %d skipped", uploaded, skipped)
+	// Same immediate filing as an ordinary upload, so a shared photo is in its
+	// dated folder by the time the redirect lands.
+	_, dups := fileUploadsNow(saved)
+	if added := uploaded - dups; added > 0 {
+		notify("PhotoShare", fmt.Sprintf("%d file%s shared to the library", added, plural(added)))
+		log.Printf("[SHARE] %d file(s) filed, %d duplicate(s), %d skipped", added, dups, skipped)
 	}
 	// 303 so the browser follows with a GET — a refresh of the landing page
 	// must not re-submit the upload.
@@ -3810,15 +3832,67 @@ func trashAutoPurger() {
 
 // ── Date helpers (shared by auto-sort and the memories index) ─────────────────
 
-// fileDate returns a file's best-known capture date: EXIF DateTimeOriginal for
-// JPEG/PNG/etc., falling back to the filesystem modification time.
+// fileDate returns a file's best-known capture date: EXIF first, then a date
+// embedded in the filename, and finally the filesystem modification time.
+//
+// The mtime is a last resort because it is so often wrong: a file copied,
+// re-downloaded or restored from a backup carries the date of the copy, not of
+// the photo. Callers that must distinguish "we know when this was taken" from
+// "we are guessing" should use captureDate instead.
 func fileDate(path string, info os.FileInfo) time.Time {
-	if x := decodeExif(path, info.Name()); x != nil {
-		if t, err := x.DateTime(); err == nil && !t.IsZero() {
-			return t
-		}
+	if t, ok := captureDate(path, info); ok {
+		return t
 	}
 	return info.ModTime()
+}
+
+// captureDate returns a genuinely known capture date and reports whether one
+// was found at all — EXIF, or failing that a date in the filename. It never
+// falls back to the mtime, so a false result means the file's real date is
+// simply unknown.
+func captureDate(path string, info os.FileInfo) (time.Time, bool) {
+	if x := decodeExif(path, info.Name()); x != nil {
+		if t, err := x.DateTime(); err == nil && !t.IsZero() {
+			return t, true
+		}
+	}
+	return filenameDate(info.Name())
+}
+
+// filenameDateRe matches a YYYYMMDD date in a filename, with or without
+// separators, as written by essentially every phone and messaging app:
+// 20240809_160850.jpg, IMG_20240809.jpg, PXL_20240809_1234.jpg,
+// Screenshot_2024-08-09.png, signal-2024-08-09-12-00-00.jpg.
+//
+// Both ends are anchored to a non-digit (or the string edge) on purpose. Many
+// exports are named with a bare opaque counter — 1000089081.jpg, or the
+// nanosecond suffixes an earlier version of the sorter appended — and reading
+// eight digits out of the middle of such a run would invent a capture date out
+// of nothing. Requiring the boundary means a digit run that merely contains
+// something date-shaped is left alone.
+var filenameDateRe = regexp.MustCompile(`(?:^|[^0-9])(19[89][0-9]|20[0-9]{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12][0-9]|3[01])(?:[^0-9]|$)`)
+
+// filenameDate pulls a capture date out of a filename, if one is plainly there.
+func filenameDate(name string) (time.Time, bool) {
+	m := filenameDateRe.FindStringSubmatch(name)
+	if m == nil {
+		return time.Time{}, false
+	}
+	y, _ := strconv.Atoi(m[1])
+	mo, _ := strconv.Atoi(m[2])
+	d, _ := strconv.Atoi(m[3])
+	// Midday, so a later timezone shift can't move the date across a boundary
+	// and re-file the photo into the neighbouring month.
+	t := time.Date(y, time.Month(mo), d, 12, 0, 0, 0, time.Local)
+	// time.Date normalises impossible dates (Feb 30 → Mar 2). That would be a
+	// misread of the filename rather than a date, so reject it.
+	if t.Day() != d || int(t.Month()) != mo {
+		return time.Time{}, false
+	}
+	if t.After(time.Now().AddDate(0, 0, 1)) {
+		return time.Time{}, false // a future date is a counter, not a photo
+	}
+	return t, true
 }
 
 // decodeExif reads a photo's EXIF, whatever container it is in. JPEG and
@@ -3853,8 +3927,78 @@ func decodeExif(path, name string) *exif.Exif {
 
 // ── Auto-sort the upload inbox into Year/Month folders ───────────────────────
 
-// sortUploads moves completed media files out of the upload inbox into
-// <baseDir>/<YYYY>/<YYYY-MM>/ based on their capture date.
+// undatedDir is where auto-sort files media whose capture date is unknown.
+//
+// Such files used to be filed by mtime, which quietly scattered them into
+// whichever month they happened to be copied in — so a batch of undated
+// exports all landed under "this month" and looked, to the person who uploaded
+// them, like they had gone missing. A folder that says plainly that the date
+// isn't known is more honest than a confident wrong answer.
+const undatedDir = "Undated"
+
+// sortDestRel is the library-relative folder a given file belongs in:
+// <YYYY>/<YYYY-MM> when its capture date is known, Undated when it isn't.
+func sortDestRel(path string, info os.FileInfo) string {
+	when, ok := captureDate(path, info)
+	if !ok {
+		return undatedDir
+	}
+	return filepath.ToSlash(filepath.Join(when.Format("2006"), when.Format("2006-01")))
+}
+
+// fileInto moves one *completed* media file into its Year/Month (or Undated)
+// folder, returning the library-relative destination and whether the file was
+// dropped as a duplicate.
+//
+// A name collision is resolved by comparing content, not by always inventing a
+// new name: re-uploading a batch you already have is the single most common way
+// this gets used, and the old behaviour kept a second, byte-identical copy
+// under a mangled name every time. When the bytes match, the incoming file is
+// discarded — nothing is lost, because the identical file is already filed.
+// Only genuinely different files with the same name get a suffix.
+func fileInto(full string, info os.FileInfo) (relDir string, dup bool, err error) {
+	relDir = sortDestRel(full, info)
+	destDir := filepath.Join(baseDir, filepath.FromSlash(relDir))
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return relDir, false, err
+	}
+	name := info.Name()
+	if existing, err := os.Stat(filepath.Join(destDir, name)); err == nil && !existing.IsDir() {
+		// Size first: it rules out almost every non-duplicate without reading
+		// either file, which matters when the collision is a multi-GB video.
+		if existing.Size() == info.Size() {
+			dst := filepath.Join(destDir, name)
+			if h := fullHash(dst); h != "" && h == fullHash(full) {
+				if err := os.Remove(full); err != nil {
+					return relDir, false, err
+				}
+				return relDir, true, nil
+			}
+		}
+	}
+	// reserveDest claims a free name atomically, so two files arriving at once
+	// can't be given the same one.
+	dest, err := reserveDest(destDir, name)
+	if err != nil {
+		return relDir, false, err
+	}
+	if err := os.Rename(full, dest); err != nil {
+		// Cross-device rename (the inbox on a different mount) — fall back to
+		// a copy, and only unlink the source once the copy succeeded.
+		if cerr := copyFile(full, dest); cerr != nil {
+			os.Remove(dest)
+			return relDir, false, cerr
+		}
+		os.Remove(full)
+	}
+	return relDir, false, nil
+}
+
+// sortUploads moves completed media files out of the upload inbox into their
+// dated folders. This is the periodic pass, which exists for files that arrive
+// by means we get no notification of — an SMB copy straight into the inbox
+// folder, say. Files uploaded over HTTP are filed immediately instead, by
+// fileUploadsNow.
 func sortUploads() {
 	if !autoSort {
 		return
@@ -3864,7 +4008,7 @@ func sortUploads() {
 	if err != nil {
 		return
 	}
-	moved := 0
+	moved, dups := 0, 0
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -3877,34 +4021,96 @@ func sortUploads() {
 		if err != nil {
 			continue
 		}
-		// Skip files that may still be uploading (e.g. an in-progress SMB copy).
+		// Skip files that may still be arriving (e.g. an in-progress SMB copy).
+		// HTTP uploads don't need this wait: they are complete before they are
+		// given a listable name, which is why they are filed on arrival.
 		if time.Since(info.ModTime()) < 30*time.Second {
 			continue
 		}
-		full := filepath.Join(inbox, name)
-		when := fileDate(full, info)
-		destDir := filepath.Join(baseDir, when.Format("2006"), when.Format("2006-01"))
-		if err := os.MkdirAll(destDir, 0755); err != nil {
+		_, dup, err := fileInto(filepath.Join(inbox, name), info)
+		if err != nil {
 			continue
 		}
-		dest := filepath.Join(destDir, name)
-		if _, err := os.Stat(dest); err == nil { // name conflict
-			ext := filepath.Ext(name)
-			base := strings.TrimSuffix(name, ext)
-			dest = filepath.Join(destDir, fmt.Sprintf("%s_%d%s", base, time.Now().UnixNano(), ext))
+		if dup {
+			dups++
+		} else {
+			moved++
 		}
-		if err := os.Rename(full, dest); err != nil {
-			if copyFile(full, dest) == nil {
-				os.Remove(full)
-			} else {
-				continue
-			}
+	}
+	logSorted(moved, dups)
+}
+
+// fileUploadsNow files freshly saved uploads straight away, and reports where
+// they went.
+//
+// Waiting for the periodic sorter was what made uploading feel broken: the
+// response said "uploaded" while the files sat in an inbox the uploader wasn't
+// looking at, and up to two minutes later they moved somewhere nobody had been
+// told about. An HTTP upload is complete the moment saveUploadedFile renames it
+// into place, so there is nothing to wait for — filing here means the response
+// can name the destination.
+//
+// Returns a count per library-relative folder, plus how many were dropped as
+// duplicates.
+func fileUploadsNow(paths []string) (folders map[string]int, dups int) {
+	folders = map[string]int{}
+	moved := 0
+	for _, p := range paths {
+		if !autoSort {
+			folders[uploadDir]++ // sorting is off: the inbox is the destination
+			continue
 		}
-		moved++
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		rel, dup, err := fileInto(p, info)
+		if err != nil {
+			// Couldn't be filed, so it is still sitting in the inbox. Say that
+			// rather than naming a folder it never reached.
+			folders[uploadDir]++
+			log.Printf("[AUTOSORT] could not file %s: %v", filepath.Base(p), err)
+			continue
+		}
+		if dup {
+			dups++
+		} else {
+			folders[rel]++
+			moved++
+		}
 	}
-	if moved > 0 {
-		log.Printf("[AUTOSORT] filed %d upload(s) into Year/Month folders", moved)
+	logSorted(moved, dups)
+	return folders, dups
+}
+
+// logSorted records the outcome of a filing pass, and stays quiet when there
+// was nothing to do (the periodic sorter runs every two minutes).
+func logSorted(moved, dups int) {
+	switch {
+	case moved > 0 && dups > 0:
+		log.Printf("[AUTOSORT] filed %d upload(s), dropped %d duplicate(s) already in the library", moved, dups)
+	case moved > 0:
+		log.Printf("[AUTOSORT] filed %d upload(s) into dated folders", moved)
+	case dups > 0:
+		log.Printf("[AUTOSORT] dropped %d duplicate upload(s) already in the library", dups)
 	}
+}
+
+// uploadFolderSummary turns a per-folder count into the sorted list the API
+// returns, busiest folder first so the UI can lead with it.
+func uploadFolderSummary(folders map[string]int) []map[string]any {
+	out := make([]map[string]any, 0, len(folders))
+	for rel, n := range folders {
+		out = append(out, map[string]any{"path": rel, "count": n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ci, cj := out[i]["count"].(int), out[j]["count"].(int)
+		if ci != cj {
+			return ci > cj
+		}
+		return out[i]["path"].(string) < out[j]["path"].(string)
+	})
+	return out
 }
 
 // uploadSorter runs sortUploads on a short interval (no-op unless enabled).
