@@ -3172,7 +3172,7 @@ function SettingsModal({ adminToken, onClose }) {
                         <button className="adm-btn" type="button" onClick={() => setShowPicker(true)}>Browse…</button>
                       </div>
                     </SettingRow>
-                    <SettingRow title="Auto-sort uploads" desc="File inbox uploads into Year/Month folders by capture date.">
+                    <SettingRow title="Auto-sort uploads" desc="File uploads into Year/Month folders by capture date, as they arrive. Photos with no date go to an Undated folder.">
                       <Toggle checked={!!cfg.autoSortUploads} onChange={v => set('autoSortUploads', v)} />
                     </SettingRow>
                     <AdvancedGroup>
@@ -3536,7 +3536,7 @@ function FolderPicker({ title, confirmLabel, onConfirm, onClose }) {
   )
 }
 
-const APP_VERSION = '2.33.0'
+const APP_VERSION = '2.34.0'
 
 // ── Service worker ───────────────────────────────────────────────────────────
 //
@@ -3839,6 +3839,7 @@ export default function App() {
   const [dropZone, setDropZone]                   = useState(false)
   const [uploading, setUploading]                 = useState(false)
   const [uploadStatus, setUploadStatus]           = useState(null)
+  const [uploadDest, setUploadDest]               = useState(null)
   const [uploadPendingFiles, setUploadPendingFiles] = useState(null)
   const [showRename, setShowRename]               = useState(false)
   const [showStats, setShowStats]                 = useState(false)
@@ -4124,11 +4125,32 @@ export default function App() {
     const r = await fetch('/api/inbox-upload', { method: 'POST', body: form })
     const d = await r.json()
     setUploading(false)
-    const skippedMsg = d.skipped?.length ? ` · ${d.skipped.length} skipped (not a photo/video)` : ''
-    setUploadStatus(`✓ ${d.uploaded} file${d.uploaded !== 1 ? 's' : ''} uploaded${skippedMsg}`)
-    setTimeout(() => setUploadStatus(null), 3000)
-    if (path === uploadFolderName) reload() // show the new files if we're in the inbox
-    else bumpTree() // otherwise just correct the inbox count in the sidebar
+    // The server files uploads into dated folders before it answers, and tells
+    // us where they landed — so the toast can name the destination instead of
+    // leaving you to guess which folder to go looking in.
+    const folders = d.folders || []
+    const dups = d.duplicates || 0
+    const added = Math.max(0, d.uploaded - dups)
+    const dest = folders.length === 1 ? folders[0].path : null
+    const parts = []
+    if (added > 0) {
+      let msg = `✓ ${added} file${added !== 1 ? 's' : ''} uploaded`
+      if (dest) msg += ` → ${dest}`
+      else if (folders.length > 1) msg += ` → ${folders[0].path} and ${folders.length - 1} other folder${folders.length - 1 !== 1 ? 's' : ''}`
+      parts.push(msg)
+    }
+    if (dups > 0) parts.push(`${dups} already in your library`)
+    if (d.skipped?.length) parts.push(`${d.skipped.length} skipped (not a photo/video)`)
+    setUploadStatus(parts.length ? parts.join(' · ') : 'Nothing was uploaded')
+    setUploadDest(dest)
+    setTimeout(() => { setUploadStatus(null); setUploadDest(null) }, 8000)
+    bumpTree() // folder counts changed, in the sidebar and the tree
+    // Always reload the grid. Filing creates dated folders, so even a view
+    // that isn't the destination can have changed under you — uploading from
+    // the library root makes a new Year folder appear right where you're
+    // looking. One listing request is cheap; a stale grid is what made this
+    // feel like the upload had gone nowhere.
+    reload()
   }
 
   // Android's share sheet posts straight to /share-target, which saves the
@@ -4148,7 +4170,7 @@ export default function App() {
       const n = Number(shared || 0)
       const skip = skipped ? ` · ${skipped} skipped (not a photo/video)` : ''
       setUploadStatus(n > 0
-        ? `✓ ${n} file${n !== 1 ? 's' : ''} shared to the inbox${skip}`
+        ? `✓ ${n} file${n !== 1 ? 's' : ''} added to your library${skip}`
         : `Nothing was saved${skip}`)
       if (n > 0) { bumpTree(); if (path === uploadFolderName) reload() }
     }
@@ -4710,7 +4732,16 @@ export default function App() {
 
           {/* Status messages */}
           {(batchStatus || uploadStatus) && (
-            <div style={{padding:'6px 0'}}><span className="batch-status">{batchStatus || uploadStatus}</span></div>
+            <div style={{padding:'6px 0'}}>
+              <span className="batch-status">{batchStatus || uploadStatus}</span>
+              {/* Uploads are filed into dated folders, which is rarely the
+                  folder you were looking at — so offer the way there. */}
+              {!batchStatus && uploadDest && uploadDest !== path && (
+                <button className="upload-dest-btn" onClick={() => { setUploadStatus(null); setUploadDest(null); navigate(uploadDest) }}>
+                  Take me there →
+                </button>
+              )}
+            </div>
           )}
           {searchActive ? (<>
             {searching && <div className="status"><div className="spinner" /><span>Searching…</span></div>}

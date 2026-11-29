@@ -1460,6 +1460,24 @@ body {
   animation: fadein 0.2s ease;
 }
 
+/* Jump to the folder an upload was just filed into. */
+.upload-dest-btn {
+  margin-left: 10px;
+  padding: 2px 9px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.12);
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  border-radius: 999px;
+  cursor: pointer;
+  animation: fadein 0.2s ease;
+}
+.upload-dest-btn:hover {
+  background: rgba(74, 222, 128, 0.22);
+  border-color: rgba(74, 222, 128, 0.6);
+}
+
 /* Checkbox overlay on card */
 .card-checkbox {
   position: absolute;
