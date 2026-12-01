@@ -4901,6 +4901,11 @@ func main() {
 
 	// Resolve ffmpeg once so we never spawn `where` during requests
 	cachedFFmpeg = ffmpegPath()
+	// First line of every run, so `docker compose logs` says plainly which
+	// build is actually running. A deploy that half-succeeds leaves the source
+	// on the new version while the process stays on the old one, and the log
+	// is the one place that reports the process rather than the checkout.
+	log.Printf("PhotoShare v%s (%s/%s)", appVersion, runtime.GOOS, runtime.GOARCH)
 	log.Printf("FFmpeg: %s", cachedFFmpeg)
 
 	// Logs go to stdout so `docker logs` (or systemd's journal) captures them.
