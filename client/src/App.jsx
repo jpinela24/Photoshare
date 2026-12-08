@@ -3536,7 +3536,7 @@ function FolderPicker({ title, confirmLabel, onConfirm, onClose }) {
   )
 }
 
-const APP_VERSION = '2.34.0'
+const APP_VERSION = '2.35.0'
 
 // ── Service worker ───────────────────────────────────────────────────────────
 //
@@ -4455,7 +4455,7 @@ export default function App() {
           className="logo"
           onClick={() => { closeSearch(); navigate('') }}
           title="Go to All Photos"
-        >PhotoShare</button>
+        ><img className="logo-mark" src="/logo.png" alt="" aria-hidden="true" />PhotoShare</button>
         <div className="nav-btns">
           <button className="nav-arrow" onClick={goBack}    disabled={!canBack}    title="Back (Alt+Left)">‹</button>
           <button className="nav-arrow" onClick={goForward} disabled={!canForward} title="Forward (Alt+Right)">›</button>
@@ -4577,6 +4577,7 @@ export default function App() {
             title={`${me.username} — ${me.role === 'admin' ? 'Administrator' : 'View-only'}`}
           >
             {me.role === 'admin' ? <UnlockIcon size={13} /> : <LockIcon size={13} />}
+            <span className="user-chip-avatar" aria-hidden="true">{(me.username || '?').charAt(0).toUpperCase()}</span>
             <span className="user-chip-name">{me.username}</span>
             <span className="user-chip-caret" aria-hidden="true"><ChevronDown /></span>
           </button>
@@ -4586,6 +4587,11 @@ export default function App() {
                 <span className="user-menu-name">{me.username}</span>
                 <span className="user-menu-role">{me.role === 'admin' ? 'Administrator' : 'View-only'}</span>
               </div>
+              {/* Phones hide the Upload button to keep the bar to browsing, so
+                  this is where uploading from a phone lives instead. */}
+              <button className="user-menu-item user-menu-phone" role="menuitem" onClick={() => { setUserMenu(false); uploadInputRef.current?.click() }}>
+                <UploadIcon size={14} /> Upload photos
+              </button>
               <button className="user-menu-item" role="menuitem" onClick={() => { setUserMenu(false); handleLogout() }}>
                 <LogoutIcon size={14} /> Log out
               </button>
@@ -4620,9 +4626,16 @@ export default function App() {
               is the one the eye lands on when a page loads. */}
           {!isSpecialPath(path) && !searchActive && (
             <header className="page-head">
-              <h1 className="page-title">{path ? path.split('/').pop() : 'All Photos'}</h1>
+              <h1 className="page-title">
+                {path ? path.split('/').pop() : <>
+                  <span className="page-title-wide">All Photos</span>
+                  <span className="page-title-phone">Library</span>
+                </>}
+                {/* Phones drop the summary line and fold the total into the title. */}
+                <span className="page-title-count">({entries.length.toLocaleString()} item{entries.length === 1 ? '' : 's'})</span>
+              </h1>
               <div className="page-sub">{pageSummary}</div>
-              <nav className="page-crumbs" aria-label="Breadcrumb">
+              <nav className={`page-crumbs ${path ? '' : 'page-crumbs-root'}`} aria-label="Breadcrumb">
                 {crumbTrail.map((c, i) => (
                   <span key={c.path || 'root'} className="page-crumb">
                     {i > 0 && <span className="page-crumb-sep" aria-hidden="true"><ChevronRight /></span>}
@@ -4637,17 +4650,43 @@ export default function App() {
 
           {/* Phone-only copy of the type filter — see .type-chips-page in the CSS
               for why the top bar can't hold it at that width. */}
-          {!isSpecialPath(path) && !searchActive && (hasPhotos || hasVideos) && (
-            <div className="type-chips type-chips-page" role="tablist" aria-label="Filter by type">
-              {[['all', 'All'], ['photo', 'Photos'], ['video', 'Videos']].map(([val, label]) => (
-                <button
-                  key={val}
-                  role="tab"
-                  aria-selected={typeFilter === val}
-                  className={`type-chip ${typeFilter === val ? 'type-chip-on' : ''}`}
-                  onClick={() => setTypeFilter(val)}
-                >{label}</button>
-              ))}
+          {/* On phones this row is also where sorting lives, since the top bar
+              there is cut down to navigation. Shown even in folders with no
+              loose files so the row (and the sort control) doesn't come and go. */}
+          {!isSpecialPath(path) && !searchActive && (
+            <div className="type-chips type-chips-page">
+              <div className="type-chips-group" role="tablist" aria-label="Filter by type">
+                {[['all', 'All', null], ['photo', 'Photos', <ImageIcon key="i" size={14} />], ['video', 'Videos', <PlayIcon key="p" size={13} />]].map(([val, label, icon]) => (
+                  <button
+                    key={val}
+                    role="tab"
+                    aria-selected={typeFilter === val}
+                    className={`type-chip ${typeFilter === val ? 'type-chip-on' : ''}`}
+                    onClick={() => setTypeFilter(val)}
+                  >{icon}{label}</button>
+                ))}
+              </div>
+              {/* A native select under a square icon: one tap opens the phone's
+                  own picker with field and direction together. */}
+              <label className="chips-sort" title="Sort">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4" />
+                </svg>
+                <select
+                  aria-label="Sort"
+                  value={`${sortBy}-${sortDir}`}
+                  onChange={e => { const [b, d] = e.target.value.split('-'); setSortBy(b); setSortDir(d) }}
+                >
+                  <option value="name-asc">Name (A–Z)</option>
+                  <option value="name-desc">Name (Z–A)</option>
+                  <option value="date-desc">Newest first</option>
+                  <option value="date-asc">Oldest first</option>
+                  <option value="size-desc">Largest first</option>
+                  <option value="size-asc">Smallest first</option>
+                  <option value="type-asc">Type</option>
+                  {sortBy === 'type' && sortDir === 'desc' && <option value="type-desc">Type (reversed)</option>}
+                </select>
+              </label>
             </div>
           )}
 
