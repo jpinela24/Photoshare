@@ -74,6 +74,7 @@ const PencilIcon      = (p) => <Svg {...p}><path d="M12 20h9"/><path d="M16.5 3.
 const StatsIcon       = (p) => <Svg {...p}><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="14"/></Svg>
 const GearIcon        = (p) => <Svg {...p}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></Svg>
 const UploadIcon      = (p) => <Svg {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></Svg>
+const ShareIcon       = (p) => <Svg {...p}><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></Svg>
 const DownloadIcon    = (p) => <Svg {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="3" x2="12" y2="15"/></Svg>
 const OpenFolderIcon  = (p) => <Svg {...p}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h18l-2 8a2 2 0 0 1-2 1.6H7A2 2 0 0 1 5 18z"/></Svg>
 const PinIcon         = (p) => <Svg {...p}><line x1="12" y1="17" x2="12" y2="22"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></Svg>
@@ -2756,6 +2757,9 @@ function StatsModal({ onClose }) {
 
 // ── PhotoCard ─────────────────────────────────────────────────────────────────
 
+// Touch-first device. Read once: it's a property of the device, not the window.
+const COARSE_POINTER = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches
+
 function PhotoCard({ entry, onOpen, adminToken, selectMode, isSelected, onToggle, onDeleteRequest, focused, onFocus, selItems }) {
   const { onMouseEnter, onMouseLeave, onMouseMove, tooltip } = useMetaTooltip(entry.path)
 
@@ -2771,7 +2775,7 @@ function PhotoCard({ entry, onOpen, adminToken, selectMode, isSelected, onToggle
       }}
       title={entry.name}
       style={{position:'relative'}}
-      draggable={!!adminToken && !selectMode}
+      draggable={!!adminToken && !selectMode && !COARSE_POINTER}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       onMouseMove={onMouseMove}
@@ -3536,7 +3540,7 @@ function FolderPicker({ title, confirmLabel, onConfirm, onClose }) {
   )
 }
 
-const APP_VERSION = '2.35.0'
+const APP_VERSION = '2.35.1'
 
 // ── Service worker ───────────────────────────────────────────────────────────
 //
@@ -3911,6 +3915,116 @@ export default function App() {
   // quietly pick up items the user can't see — and then act on them.
   const selectAll   = () => setSelItems(new Set(gridItems.map(e => e.path)))
 
+  // ── Phone selection: long-press to start, then share or download ──
+  // Phones have no select button (the bar there is navigation only), so
+  // holding a photo or video is how selection starts, the way phone galleries
+  // work. After that, taps add and remove, the same as select mode on desktop.
+  const pressRef = useRef(null) // { timer, x, y, fired }
+  const onGridTouchStart = (e) => {
+    if (e.touches.length !== 1) return
+    const card = e.target.closest('[data-sel-path]')
+    if (!card) return
+    const path = card.dataset.selPath
+    const t = e.touches[0]
+    clearTimeout(pressRef.current?.timer)
+    const press = { x: t.clientX, y: t.clientY, fired: false }
+    press.timer = setTimeout(() => {
+      press.fired = true
+      navigator.vibrate?.(15)
+      // Add, never toggle: holding an already-picked item shouldn't drop it.
+      setSelItems(prev => (prev.has(path) ? prev : new Set(prev).add(path)))
+      lastSelRef.current = path
+      setSelectMode(true)
+    }, 450)
+    pressRef.current = press
+  }
+  const onGridTouchMove = (e) => {
+    const p = pressRef.current
+    if (!p || p.fired) return
+    const t = e.touches[0]
+    // A finger that moves is scrolling, not holding.
+    if (Math.abs(t.clientX - p.x) > 10 || Math.abs(t.clientY - p.y) > 10) {
+      clearTimeout(p.timer); pressRef.current = null
+    }
+  }
+  const onGridTouchEnd = (e) => {
+    const p = pressRef.current
+    if (!p) return
+    clearTimeout(p.timer)
+    // Stop the tap that ends a long-press from also toggling or opening the item.
+    if (p.fired) e.preventDefault()
+    pressRef.current = p.fired ? p : null
+  }
+  const onGridClickCapture = (e) => {
+    // Backstop for browsers that still send the click after touchend.
+    if (pressRef.current?.fired) { e.stopPropagation(); e.preventDefault(); pressRef.current = null }
+  }
+
+  // Folders can be picked too, but only files can be shared or downloaded.
+  // A function, not a value: gridItems is declared further down the component.
+  const getSelFiles = () => gridItems.filter(e => !e.isDir && selItems.has(e.path))
+  const fileURL  = (f) => `/api/${f.isVideo ? 'video' : 'photo'}?path=${encodeURIComponent(f.path)}`
+  const flash = (msg, ms = 3500) => { setBatchStatus(msg); setTimeout(() => setBatchStatus(null), ms) }
+
+  // Downloads one at a time with a short gap. Mobile browsers drop a burst of
+  // simultaneous downloads; spaced out, they ask once and then take them all.
+  const downloadSelected = async () => {
+    const files = getSelFiles()
+    if (!files.length) return
+    clearSelect()
+    flash(`Downloading ${files.length} file${files.length === 1 ? '' : 's'}…`)
+    for (const f of files) {
+      const a = document.createElement('a')
+      a.href = fileURL(f); a.download = f.name
+      document.body.appendChild(a); a.click(); a.remove()
+      await new Promise(r => setTimeout(r, 400))
+    }
+  }
+
+  // Native share sheet. Browsers only offer it on HTTPS pages, so the button
+  // is shown only where it can work. Files are fetched first; if that took
+  // long enough for the browser to stop counting the tap as the user's, the
+  // share is refused, and the button turns into "Tap to share" with the files
+  // already in hand, so the second tap shares instantly.
+  const canShareFiles = typeof navigator !== 'undefined' && !!navigator.canShare && window.isSecureContext
+  const [shareState, setShareState] = useState(null) // null | 'preparing' | File[] (ready)
+  useEffect(() => { setShareState(null) }, [selItems])
+  const SHARE_LIMIT = 300 * 1024 * 1024
+  const shareSelected = async () => {
+    let files = Array.isArray(shareState) ? shareState : null
+    if (!files) {
+      const picked = getSelFiles()
+      if (!picked.length) return
+      if (picked.reduce((n, f) => n + (f.size || 0), 0) > SHARE_LIMIT) {
+        flash('⚠ That’s too much to share at once (over 300 MB) — use Download instead', 5000)
+        return
+      }
+      setShareState('preparing')
+      try {
+        files = await Promise.all(picked.map(async f => {
+          const r = await fetch(fileURL(f))
+          if (!r.ok) throw new Error(`Couldn’t load ${f.name}`)
+          const b = await r.blob()
+          // HEIC is served as JPEG, so name the file for what it now is.
+          const name = /\.(heic|heif)$/i.test(f.name) && b.type === 'image/jpeg' ? f.name.replace(/\.[^.]+$/, '.jpg') : f.name
+          return new File([b], name, { type: b.type })
+        }))
+      } catch (err) {
+        setShareState(null); flash('⚠ ' + (err.message || 'Couldn’t prepare files to share')); return
+      }
+      if (!navigator.canShare({ files })) {
+        setShareState(null); flash('⚠ This browser can’t share these files — use Download instead', 5000); return
+      }
+    }
+    try {
+      await navigator.share({ files })
+      clearSelect()
+    } catch (err) {
+      if (err.name === 'NotAllowedError') setShareState(files) // tap expired while loading
+      else setShareState(null)                                  // AbortError = user closed the sheet
+    }
+  }
+
   // ── Marquee (drag-rectangle) select ──
   const [marquee, setMarquee] = useState(null) // {x0,y0,x1,y1} in client coords
   const marqueeRef = useRef(null)
@@ -4278,6 +4392,7 @@ export default function App() {
   const searchActive = searchOpen && !!(query.trim() || searchType || searchFrom || searchTo)
   const typeMatches  = (e) => typeFilter === 'all' || e.isDir || (typeFilter === 'video' ? e.isVideo : !e.isVideo)
   const gridItems    = searchActive ? (results || []) : sortedEntries.filter(typeMatches)
+  const selFileCount = selectMode ? getSelFiles().length : 0
 
   // Header/chip inputs, derived from the unfiltered listing so the counts and
   // the chips themselves don't change as you filter.
@@ -4806,7 +4921,16 @@ export default function App() {
             )}
           </>)}
           {(searchActive ? !searching && gridItems.length > 0 : !loading && !error && gridItems.length > 0) && (
-            <div className={`grid grid-${gridSize} grid-enter`} key={searchActive ? 'search' : path}>
+            <div
+              className={`grid grid-${gridSize} grid-enter`}
+              key={searchActive ? 'search' : path}
+              onTouchStart={onGridTouchStart}
+              onTouchMove={onGridTouchMove}
+              onTouchEnd={onGridTouchEnd}
+              onTouchCancel={() => { clearTimeout(pressRef.current?.timer); pressRef.current = null }}
+              onClickCapture={onGridClickCapture}
+              onContextMenu={e => { if (pressRef.current) e.preventDefault() }}
+            >
               {gridItems.map((entry, idx) => (
                 entry.isVideo
                   ? <VideoCard key={entry.path} entry={entry} onOpenModal={setSelected} playingPath={playingPath} setPlayingPath={setPlayingPath} focused={gridFocus === idx} onFocus={() => setGridFocus(idx)} />
@@ -4881,11 +5005,11 @@ export default function App() {
               {/* Rotation — admin only, non-video, non-HEIC photos */}
               {adminToken && !selected.isVideo && !/\.(heic|heif)$/i.test(selected.name) && (
                 <>
-                  <button className="modal-btn" title="Rotate 90° left" onClick={async () => {
+                  <button className="modal-btn modal-btn-desk" title="Rotate 90° left" onClick={async () => {
                     await adminFetch(`/api/admin/rotate?path=${encodeURIComponent(selected.path)}&angle=270`, null, { method:'POST' })
                     setSelected(s => ({...s, _v: Date.now()}))
                   }}><RotateCcwIcon size={14} /></button>
-                  <button className="modal-btn" title="Rotate 90° right" onClick={async () => {
+                  <button className="modal-btn modal-btn-desk" title="Rotate 90° right" onClick={async () => {
                     await adminFetch(`/api/admin/rotate?path=${encodeURIComponent(selected.path)}&angle=90`, null, { method:'POST' })
                     setSelected(s => ({...s, _v: Date.now()}))
                   }}><RotateCwIcon size={14} /></button>
@@ -4898,7 +5022,7 @@ export default function App() {
               ><StarIcon size={14} filled={favorites.has(selected.path)} /></button>
               {adminToken && (
                 <button
-                  className={`modal-btn ${privatePaths.has(selected.path) ? 'modal-btn-private' : ''}`}
+                  className={`modal-btn modal-btn-desk ${privatePaths.has(selected.path) ? 'modal-btn-private' : ''}`}
                   title={privatePaths.has(selected.path)
                     ? 'Only Me — hidden from everyone else. Click to unlock.'
                     : 'Only Me — hide this from everyone else'}
@@ -4912,7 +5036,7 @@ export default function App() {
               ><DownloadIcon size={14} /> Download</a>
               {adminToken && (
                 <button
-                  className="modal-btn modal-btn-danger"
+                  className="modal-btn modal-btn-danger modal-btn-desk"
                   onClick={async () => {
                     const r = await adminFetch(`/api/admin/delete?path=${encodeURIComponent(selected.path)}`, null, { method: 'DELETE' })
                     if (r.ok) {
@@ -4927,10 +5051,11 @@ export default function App() {
           </div>
 
           {/* Body: player + optional video playlist */}
-          <div className="modal-body-wrap modal-has-playlist" onClick={e => e.stopPropagation()}>
+          <div className="modal-body-wrap modal-has-playlist" onClick={e => { e.stopPropagation(); if (e.target === e.currentTarget) closeModal() }}>
 
-            {/* Player area */}
-            <div className="modal-player">
+            {/* Player area. A tap on the empty space around the photo or video
+                closes the viewer; taps on the media and its buttons don't. */}
+            <div className="modal-player" onClick={e => { if (e.target === e.currentTarget) closeModal() }}>
               {photoIndex > 0 && (
                 <button className="nav-btn nav-prev" onClick={showPrev} title="Previous (←)">‹</button>
               )}
@@ -5067,22 +5192,33 @@ export default function App() {
       {/* ── Floating selection action bar ── */}
       {selectMode && (
         <div className="sel-bar">
-          <button className="sel-bar-btn" onClick={clearSelect}><CloseIcon size={14} /></button>
+          <button className="sel-bar-btn sel-bar-x" onClick={clearSelect} title="Cancel selection" aria-label="Cancel selection"><CloseIcon size={15} /></button>
           <span className="sel-count">{selItems.size} selected</span>
-          <button className="sel-bar-btn" onClick={selectAll}>Select All</button>
-          <div className="sel-bar-divider" />
-          <button className="sel-bar-action" disabled={selItems.size === 0} onClick={() => setShowRename(true)}><PencilIcon size={14} /> Rename</button>
+          <button className="sel-bar-btn sel-bar-all" onClick={selectAll}><span className="sel-bar-ico"><CheckIcon size={17} /></span>Select all</button>
+          {/* Phone actions: what you'd want to do with photos picked on a phone. */}
+          {canShareFiles && (
+            <button className="sel-bar-action sel-bar-phone" disabled={selFileCount === 0 || shareState === 'preparing'} onClick={shareSelected}>
+              <ShareIcon size={17} />
+              {shareState === 'preparing' ? 'Preparing…' : Array.isArray(shareState) ? 'Tap to share' : 'Share'}
+            </button>
+          )}
+          <button className="sel-bar-action sel-bar-phone" disabled={selFileCount === 0} onClick={downloadSelected}>
+            <DownloadIcon size={17} /> Download
+          </button>
+          <div className="sel-bar-divider sel-bar-desk" />
+          <button className="sel-bar-action sel-bar-desk" disabled={selItems.size === 0} onClick={() => setShowRename(true)}><PencilIcon size={14} /> Rename</button>
           {/* Copying a folder would need a recursive copy the server doesn't do,
               so it's disabled rather than left to fail per-item with an error
               the user can't act on. Move and Delete both work on folders. */}
           <button
-            className="sel-bar-action"
+            className="sel-bar-action sel-bar-desk"
             disabled={selItems.size === 0 || selHasFolder}
             title={selHasFolder ? "Folders can't be copied — move them instead" : undefined}
             onClick={() => setPickerAction('copy')}
           ><CopyIcon size={14} /> Copy</button>
-          <button className="sel-bar-action" disabled={selItems.size === 0} onClick={() => setPickerAction('move')}><ScissorsIcon size={14} /> Move</button>
-          <button className="sel-bar-action sel-bar-danger" disabled={selItems.size === 0} onClick={() => batchAction('delete')}><TrashIcon size={14} /> Delete</button>
+          <button className="sel-bar-action sel-bar-desk" disabled={selItems.size === 0} onClick={() => setPickerAction('move')}><ScissorsIcon size={14} /> Move</button>
+          <div className="sel-bar-divider sel-bar-desk" />
+          <button className="sel-bar-action sel-bar-danger sel-bar-desk" disabled={selItems.size === 0} onClick={() => batchAction('delete')}><TrashIcon size={14} /> Delete</button>
         </div>
       )}
 

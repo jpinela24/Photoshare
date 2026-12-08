@@ -4493,3 +4493,95 @@ body {
   .grid.grid-small > .card-folder, .grid.grid-medium > .card-folder, .grid.grid-large > .card-folder { grid-column: span 3; }
   .grid > .card-folder .card-thumb { border-radius: 14px; }
 }
+
+/* ── Selection bar: room to breathe ──────────────────────────────────────────
+   The bar had grown to eight 30px boxes at 0.82rem with 8px between them, so
+   it read as one cramped strip: "Select all" looked like a disabled button and
+   the dividers had faded out. Taller targets, a ghost style for the selection
+   controls, real dividers between the groups (selection · edits · delete),
+   and a count that doesn't make the bar jump as it changes. Scoped to the
+   floating .sel-bar so the trash and people bars keep their own layout. */
+.sel-bar {
+  gap: 6px;
+  padding: 8px 10px 8px 8px;
+  border-radius: 999px;
+}
+.sel-bar .sel-bar-btn,
+.sel-bar .sel-bar-action {
+  height: 38px;
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 0.875rem; font-weight: 500;
+}
+.sel-bar .sel-bar-x {
+  width: 38px; padding: 0; justify-content: center;
+  background: transparent; border-color: transparent;
+}
+.sel-bar .sel-bar-x:hover { background: var(--glass-2); }
+.sel-bar .sel-bar-all {
+  background: transparent; border-color: transparent;
+  color: var(--accent);
+  padding: 0 12px;
+}
+.sel-bar .sel-bar-all:hover { background: var(--glass-2); color: var(--accent); }
+.sel-bar .sel-count {
+  min-width: 6.5em;
+  padding: 0 4px;
+  font-size: 0.92rem; font-weight: 600;
+  color: var(--gtext);
+  font-variant-numeric: tabular-nums;
+}
+.sel-bar .sel-bar-divider {
+  width: 1px; height: 24px;
+  margin: 0 6px;
+  background: var(--glass-border);
+}
+
+/* ── Selection on phones: long-press, then Share / Download ──────────────────
+   Desktop keeps Rename / Copy / Move / Delete; phones get the two things you
+   do with photos picked on a phone. Actions stack icon over label so the bar
+   fits a 360px screen on one line without shrinking anything. */
+/* .sel-bar-scoped so it outranks the .sel-bar .sel-bar-action sizing above. */
+.sel-bar .sel-bar-phone, .sel-bar .sel-bar-ico { display: none; }
+
+@media (max-width: 768px) {
+  .sel-bar .sel-bar-desk { display: none; }
+  .sel-bar .sel-bar-phone { display: inline-flex; }
+
+  .sel-bar {
+    left: 10px; right: 10px; transform: none;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    padding: 6px 8px;
+    gap: 2px;
+    border-radius: 22px;
+  }
+  .sel-bar .sel-count { min-width: 0; margin-right: auto; font-size: 0.95rem; }
+  .sel-bar .sel-bar-all,
+  .sel-bar .sel-bar-action {
+    flex-direction: column; justify-content: center; gap: 3px;
+    height: 54px; min-width: 58px; padding: 0 8px;
+    border: 0; border-radius: 14px;
+    background: transparent;
+    font-size: 0.7rem; font-weight: 600;
+    color: var(--gtext);
+  }
+  .sel-bar .sel-bar-all { color: var(--accent); }
+  .sel-bar .sel-bar-ico { display: flex; }
+  .sel-bar .sel-bar-action:active,
+  .sel-bar .sel-bar-all:active { background: var(--glass-2); }
+
+  /* Long-press belongs to selection: no iOS callout, no text selection,
+     no image drag ghost. */
+  .grid .card { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  .grid .card img { -webkit-user-drag: none; }
+  /* Keep the last row of the grid clear of the floating bar. */
+  .main { padding-bottom: 96px; }
+}
+
+/* Viewer on phones: favorite, Download and Close. Rotate, Only Me and Delete
+   overflowed the bar and pushed Close off-screen; they stay on desktop. */
+@media (max-width: 768px) {
+  .modal-bar .modal-btn-desk { display: none; }
+  .modal-bar .modal-actions { margin-left: auto; flex-wrap: nowrap; }
+}
